@@ -210,13 +210,52 @@ class CurlDownloaderTest extends TestCase
         $job = $this->createJob();
         $this->scheduleRetry($downloader, $job, 30.0);
 
-        // a request is cancelled by the id of the handle it was first sent on
-        $downloader->abortRequest((int) $job['curlHandle']);
+        // a request is cancelled by the id download() returned for it
+        $downloader->abortRequest($job['id']);
         self::assertSame([], $this->readDelayedJobs($downloader));
 
         $this->letWaitsRunOut($downloader);
         self::callPrivate($downloader, 'restartDueJobs');
         self::assertSame([], $this->readProperty($downloader, 'jobs'), 'a cancelled request must not be sent again');
+    }
+
+    public function testRestartedRequestIsAbortedByTheIdItWasStartedWith(): void
+    {
+        $server = $this->createLocalServer();
+        $url = 'http://'.stream_socket_get_name($server, false);
+        $downloader = $this->createDownloader();
+        $id = $downloader->download(
+            static function (): void {
+            },
+            static function (): void {
+            },
+            'localhost',
+            $url.'/first',
+            []
+        );
+        $jobs = $this->readProperty($downloader, 'jobs');
+        self::assertIsArray($jobs);
+        $firstHandle = $jobs[$id]['curlHandle'];
+
+        $client = null;
+        $this->tickUntil($downloader, function () use ($server, &$client): bool {
+            $client = $client ?? $this->acceptClient($server);
+
+            return null !== $client;
+        });
+        self::assertNotNull($client);
+        // a redirect restarts the request on a new handle, as a retry does, and the server never answers the second request
+        fwrite($client, "HTTP/1.1 302 Found\r\nLocation: ".$url."/second\r\nContent-Length: 0\r\n\r\n");
+        $this->tickUntil($downloader, function () use ($downloader, $id, $firstHandle): bool {
+            $jobs = $this->readProperty($downloader, 'jobs');
+            self::assertIsArray($jobs);
+
+            return isset($jobs[$id]) && $jobs[$id]['curlHandle'] !== $firstHandle;
+        });
+
+        $downloader->abortRequest($id);
+
+        self::assertSame([], $this->readProperty($downloader, 'jobs'));
     }
 
     public function testTransferWaitingForAConnectionIsNotGivenUpOnByTheConnectTimeout(): void
@@ -261,6 +300,7 @@ class CurlDownloaderTest extends TestCase
 
         self::assertStringNotContainsString('due to curl error 28', $io->getOutput());
         self::assertStringContainsString('Restarting (1) ', $io->getOutput());
+        self::assertSame([], $this->readProperty($downloader, 'jobs'), 'the restarted transfer must still be aborted by the id it was started with');
     }
 
     public function testTransferWaitingForAConnectionIsOnlyRestartedAFewTimes(): void
@@ -305,6 +345,7 @@ class CurlDownloaderTest extends TestCase
 
         self::assertStringContainsString('Retrying (1) http://127.0.0.1:', $io->getOutput());
         self::assertStringNotContainsString('Restarting (', $io->getOutput());
+        self::assertSame([], $this->readProperty($downloader, 'jobs'), 'the retried transfer must still be aborted by the id it was started with');
     }
 
     public function testTransferWaitingForAConnectionIsNotRestartedWhileItsOriginIsOnHold(): void
@@ -369,7 +410,7 @@ class CurlDownloaderTest extends TestCase
         // another transfer to the same host is connected, so only what is known of the one which timed out decides
         $job = $this->createJob();
         $job['primaryIp'] = '192.0.2.1';
-        $this->writeProperty($downloader, 'jobs', [(int) $job['curlHandle'] => $job]);
+        $this->writeProperty($downloader, 'jobs', [$job['id'] => $job]);
 
         self::assertSame($expected, self::callPrivate($downloader, 'wasWaitingForAConnection', 'https://example.org/other.json', $progress, $queueTime));
     }
@@ -849,7 +890,11 @@ class CurlDownloaderTest extends TestCase
      */
     private function createJob(int $retries = 0, string $origin = 'example.org'): array
     {
+        // well clear of the ids the downloader hands out itself, which count up from 1
+        static $lastId = 1000;
+
         return [
+            'id' => ++$lastId,
             'url' => 'https://'.$origin.'/packages.json',
             'origin' => $origin,
             'attributes' => ['retryAuthFailure' => false, 'redirects' => 0, 'retries' => $retries, 'authRetries' => 0, 'queueRestarts' => 0, 'storeAuth' => false, 'ipResolve' => null],

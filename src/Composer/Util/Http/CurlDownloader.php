@@ -28,7 +28,7 @@ use React\Promise\Promise;
  * @author Jordi Boggiano <j.boggiano@seld.be>
  * @author Nicolas Grekas <p@tchwork.com>
  * @phpstan-type Attributes array{retryAuthFailure: bool, redirects: int<0, max>, retries: int<0, max>, authRetries: int<0, max>, queueRestarts: int<0, max>, storeAuth: 'prompt'|bool, ipResolve: 4|6|null}
- * @phpstan-type Job array{url: non-empty-string, origin: string, attributes: Attributes, options: mixed[], progress: mixed[], curlHandle: \CurlHandle, filename: string|null, headerHandle: resource, bodyHandle: resource, resolve: callable, reject: callable, primaryIp: string, preRequestError: \Exception|null, hostKey: string|null}
+ * @phpstan-type Job array{id: int, url: non-empty-string, origin: string, attributes: Attributes, options: mixed[], progress: mixed[], curlHandle: \CurlHandle, filename: string|null, headerHandle: resource, bodyHandle: resource, resolve: callable, reject: callable, primaryIp: string, preRequestError: \Exception|null, hostKey: string|null}
  * @phpstan-type RestartAttributes array{retryAuthFailure?: bool, redirects?: int<0, max>, storeAuth?: 'prompt'|bool, retries?: int<1, max>, authRetries?: int<1, max>, queueRestarts?: int<1, max>, ipResolve?: 4|6}
  * @phpstan-type RetryAttributes array{retryAuthFailure?: bool, redirects?: int<0, max>, storeAuth?: 'prompt'|bool, retries: int<1, max>, ipResolve?: 4|6}
  * @phpstan-type DelayedJob array{job: Job, url: non-empty-string, attributes: RestartAttributes, at: float}
@@ -54,8 +54,14 @@ class CurlDownloader
     private $multiHandle;
     /** @var \CurlShareHandle */
     private $shareHandle;
-    /** @var Job[] */
+    /**
+     * Transfers in flight, keyed by job id, see initDownload()
+     *
+     * @var array<int, Job>
+     */
     private $jobs = [];
+    /** @var int the last job id handed out, see initDownload() */
+    private $lastJobId = 0;
     /**
      * Retries which are waiting for their delay to elapse, see restartJobWithDelay()
      *
@@ -203,14 +209,20 @@ class CurlDownloader
     }
 
     /**
+     * Every restart, be it a retry or a redirect, sends the job on a new curl handle, so the id the caller holds is
+     * the job's own rather than its handle's. Callers can then still abort a job which has since been restarted.
+     * The handle's number would not do as an id even for a job which is never restarted, as PHP 8 reuses it for
+     * a new handle once the old one is freed.
+     *
      * @param mixed[]  $options
      *
      * @param array{retryAuthFailure?: bool, redirects?: int<0, max>, retries?: int<0, max>, authRetries?: int<0, max>, queueRestarts?: int<0, max>, storeAuth?: 'prompt'|bool, ipResolve?: 4|6|null} $attributes
      * @param non-empty-string $url
+     * @param int|null $id the id of the job this restarts, null for a new job
      *
      * @return int internal job id
      */
-    private function initDownload(callable $resolve, callable $reject, string $origin, string $url, array $options, ?string $copyTo = null, array $attributes = []): int
+    private function initDownload(callable $resolve, callable $reject, string $origin, string $url, array $options, ?string $copyTo = null, array $attributes = [], ?int $id = null): int
     {
         $attributes = array_merge([
             'retryAuthFailure' => true,
@@ -275,6 +287,9 @@ class CurlDownloader
             throw new TransportException('The "'.Url::sanitize($url).'" file could not be written to '.($copyTo ?? 'a temporary file').': '.$errorMessage);
         }
 
+        $id = $id ?? ++$this->lastJobId;
+        // lets tick() find the job of a handle curl reports on, stored as a string as PHP 7 keeps nothing else
+        curl_setopt($curlHandle, CURLOPT_PRIVATE, (string) $id);
         curl_setopt($curlHandle, CURLOPT_URL, $url);
         curl_setopt($curlHandle, CURLOPT_FOLLOWLOCATION, false);
         curl_setopt($curlHandle, CURLOPT_CONNECTTIMEOUT, 10);
@@ -295,7 +310,7 @@ class CurlDownloader
         $preventIpAccess = ($options['prevent_ip_access_callable'] ?? null) instanceof \Closure ? $options['prevent_ip_access_callable'] : null;
         if (\defined('CURLOPT_PREREQFUNCTION') && (null !== $hostKey || null !== $preventIpAccess)) {
             // runs after the TLS handshake but before the request and its credentials are sent
-            curl_setopt($curlHandle, CURLOPT_PREREQFUNCTION, function ($handle, string $primaryIp) use ($hostKey, $preventIpAccess, $url): int {
+            curl_setopt($curlHandle, CURLOPT_PREREQFUNCTION, function ($handle, string $primaryIp) use ($hostKey, $preventIpAccess, $url, $id): int {
                 // CURL_PREREQFUNC_OK = 0, CURL_PREREQFUNC_ABORT = 1, literals as the constants only exist on PHP 8.4+
                 if (null !== $preventIpAccess) {
                     // an exception thrown here would escape curl_multi_exec() and leave the job hanging
@@ -305,8 +320,8 @@ class CurlDownloader
                         $error = $e;
                     }
                     if (null !== $error) {
-                        if (isset($this->jobs[(int) $handle])) {
-                            $this->jobs[(int) $handle]['preRequestError'] = $error;
+                        if (isset($this->jobs[$id])) {
+                            $this->jobs[$id]['preRequestError'] = $error;
                         }
 
                         return 1;
@@ -377,7 +392,8 @@ class CurlDownloader
 
         $progress = array_diff_key(curl_getinfo($curlHandle), self::$ignoredProgressInfo);
 
-        $this->jobs[(int) $curlHandle] = [
+        $this->jobs[$id] = [
+            'id' => $id,
             'url' => $url,
             'origin' => $origin,
             'attributes' => $attributes,
@@ -403,7 +419,7 @@ class CurlDownloader
         $this->checkCurlResult(curl_multi_add_handle($this->multiHandle, $curlHandle));
         // TODO progress
 
-        return (int) $curlHandle;
+        return $id;
     }
 
     public function abortRequest(int $id): void
@@ -428,7 +444,7 @@ class CurlDownloader
 
         // a retry waiting for its delay is not in flight but must not be started either
         foreach ($this->delayedJobs as $i => $delayedJob) {
-            if ((int) $delayedJob['job']['curlHandle'] === $id) {
+            if ($delayedJob['job']['id'] === $id) {
                 if (null !== $delayedJob['job']['filename']) {
                     @unlink($delayedJob['job']['filename'].'~');
                 }
@@ -479,14 +495,15 @@ class CurlDownloader
         while ($progress = curl_multi_info_read($this->multiHandle)) {
             $curlHandle = $progress['handle'];
             $result = $progress['result'];
-            $i = (int) $curlHandle;
+            // the job id, see initDownload()
+            $i = (int) curl_getinfo($curlHandle, CURLINFO_PRIVATE);
             if (!isset($this->jobs[$i])) {
                 continue;
             }
 
             $progress = curl_getinfo($curlHandle);
             if (false === $progress) {
-                throw new \RuntimeException('Failed getting info from curl handle '.$i.' ('.Url::sanitize($this->jobs[$i]['url']).')');
+                throw new \RuntimeException('Failed getting info from the curl handle of job '.$i.' ('.Url::sanitize($this->jobs[$i]['url']).')');
             }
             $job = $this->jobs[$i];
             unset($this->jobs[$i]);
@@ -1018,7 +1035,7 @@ class CurlDownloader
         $attributes = array_merge($job['attributes'], $attributes);
         $origin = Url::getOrigin($this->config, $url);
 
-        $this->initDownload($job['resolve'], $job['reject'], $origin, $url, $job['options'], $job['filename'], $attributes);
+        $this->initDownload($job['resolve'], $job['reject'], $origin, $url, $job['options'], $job['filename'], $attributes, $job['id']);
     }
 
     /**
