@@ -171,7 +171,7 @@ class GitLabDriver extends VcsDriver
                 }
                 if (!isset($composer['support']['source']) && isset($this->project['web_url'])) {
                     $label = array_search($identifier, $this->getTags(), true) ?: array_search($identifier, $this->getBranches(), true) ?: $identifier;
-                    $composer['support']['source'] = sprintf('%s/-/tree/%s', $this->project['web_url'], $label);
+                    $composer['support']['source'] = $this->generatedSupportSources[$identifier] = $this->generateSupportSource($identifier, (string) $label, null);
                 }
                 if (!isset($composer['support']['issues']) && !empty($this->project['issues_enabled']) && isset($this->project['web_url'])) {
                     $composer['support']['issues'] = sprintf('%s/-/issues', $this->project['web_url']);
@@ -185,6 +185,14 @@ class GitLabDriver extends VcsDriver
         }
 
         return $this->infoCache[$identifier];
+    }
+
+    /**
+     * @inheritDoc
+     */
+    protected function generateSupportSource(string $identifier, string $refName, ?string $refType): string
+    {
+        return sprintf('%s/-/tree/%s', $this->project['web_url'], $refName);
     }
 
     /**

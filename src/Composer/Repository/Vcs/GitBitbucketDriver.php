@@ -180,14 +180,7 @@ class GitBitbucketDriver extends VcsDriver
                             $this->repository
                         );
                     } else {
-                        $composer['support']['source'] = sprintf(
-                            'https://%s/%s/%s/src/%s/?at=%s',
-                            $this->originUrl,
-                            $this->owner,
-                            $this->repository,
-                            $hash,
-                            $label
-                        );
+                        $composer['support']['source'] = $this->generatedSupportSources[$identifier] = $this->generateSupportSource($hash, (string) $label, null);
                     }
                 }
                 if (!isset($composer['support']['issues']) && $this->hasIssues) {
@@ -207,6 +200,21 @@ class GitBitbucketDriver extends VcsDriver
         }
 
         return $this->infoCache[$identifier];
+    }
+
+    /**
+     * @inheritDoc
+     */
+    protected function generateSupportSource(string $identifier, string $refName, ?string $refType): string
+    {
+        return sprintf(
+            'https://%s/%s/%s/src/%s/?at=%s',
+            $this->originUrl,
+            $this->owner,
+            $this->repository,
+            $identifier,
+            $refName
+        );
     }
 
     /**
