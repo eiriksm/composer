@@ -16,6 +16,7 @@ use Composer\Downloader\TransportException;
 use Composer\Exception\SecurityException;
 use Composer\Package\BasePackage;
 use Composer\Pcre\Preg;
+use Composer\Repository\Vcs\VcsDriver;
 use Composer\Repository\Vcs\VcsDriverInterface;
 use Composer\Package\Version\VersionParser;
 use Composer\Package\Loader\ArrayLoader;
@@ -241,6 +242,7 @@ class VcsRepository extends ArrayRepository implements ConfigurableRepositoryInt
             $msg = 'Reading composer.json of <info>' . ($this->packageName ?: Url::sanitize($this->url)) . '</info> (<comment>' . OutputFormatter::escape($tag) . '</comment>)';
 
             // strip the release- prefix from tags if present
+            $tagName = $tag;
             $tag = str_replace('release-', '', $tag);
 
             $cachedPackage = $this->getCachedPackageVersion($tag, $identifier, $isVerbose, $isVeryVerbose);
@@ -269,7 +271,7 @@ class VcsRepository extends ArrayRepository implements ConfigurableRepositoryInt
             }
 
             try {
-                $data = $driver->getComposerInformation($identifier);
+                $data = $this->getComposerInformationForRef($driver, $identifier, $tagName, 'tag');
                 if (null === $data) {
                     if ($isVeryVerbose) {
                         $this->io->writeError('<warning>Skipped tag '.OutputFormatter::escape($tag).', no composer file</warning>');
@@ -388,7 +390,7 @@ class VcsRepository extends ArrayRepository implements ConfigurableRepositoryInt
             }
 
             try {
-                $data = $driver->getComposerInformation($identifier);
+                $data = $this->getComposerInformationForRef($driver, $identifier, $branch, 'branch');
                 if (null === $data) {
                     if ($isVeryVerbose) {
                         $this->io->writeError('<warning>Skipped branch '.OutputFormatter::escape($branch).', no composer file</warning>');
@@ -481,6 +483,20 @@ class VcsRepository extends ArrayRepository implements ConfigurableRepositoryInt
         }
 
         return $data;
+    }
+
+    /**
+     * @param 'tag'|'branch' $refType
+     * @return mixed[]|null
+     */
+    private function getComposerInformationForRef(VcsDriverInterface $driver, string $identifier, string $refName, string $refType): ?array
+    {
+        // not part of the interface as that would break third party drivers
+        if ($driver instanceof VcsDriver) {
+            return $driver->getComposerInformationForRef($identifier, $refName, $refType);
+        }
+
+        return $driver->getComposerInformation($identifier);
     }
 
     /**

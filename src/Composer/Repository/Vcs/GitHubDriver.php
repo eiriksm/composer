@@ -184,7 +184,7 @@ class GitHubDriver extends VcsDriver
                 }
                 if (!isset($composer['support']['source'])) {
                     $label = array_search($identifier, $this->getTags()) ?: array_search($identifier, $this->getBranches()) ?: $identifier;
-                    $composer['support']['source'] = sprintf('https://%s/%s/%s/tree/%s', $this->originUrl, $this->owner, $this->repository, $label);
+                    $composer['support']['source'] = $this->generatedSupportSources[$identifier] = $this->generateSupportSource($identifier, (string) $label, null);
                 }
                 if (!isset($composer['support']['issues']) && $this->hasIssues) {
                     $composer['support']['issues'] = sprintf('https://%s/%s/%s/issues', $this->originUrl, $this->owner, $this->repository);
@@ -201,6 +201,14 @@ class GitHubDriver extends VcsDriver
         }
 
         return $this->infoCache[$identifier];
+    }
+
+    /**
+     * @inheritDoc
+     */
+    protected function generateSupportSource(string $identifier, string $refName, ?string $refType): string
+    {
+        return sprintf('https://%s/%s/%s/tree/%s', $this->originUrl, $this->owner, $this->repository, $refName);
     }
 
     /**

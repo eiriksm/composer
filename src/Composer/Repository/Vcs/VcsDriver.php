@@ -46,6 +46,8 @@ abstract class VcsDriver implements VcsDriverInterface
     protected $httpDownloader;
     /** @var array<int|string, mixed> */
     protected $infoCache = [];
+    /** @var array<int|string, string> support.source URLs which were generated and not read from composer.json, by identifier */
+    protected $generatedSupportSources = [];
     /** @var ?Cache */
     protected $cache;
 
@@ -102,6 +104,45 @@ abstract class VcsDriver implements VcsDriverInterface
         }
 
         return $this->infoCache[$identifier];
+    }
+
+    /**
+     * Same as getComposerInformation, except that a generated support.source URL points to the given tag or branch
+     *
+     * Several refs can share an identifier, so getComposerInformation can only guess which one is being loaded.
+     *
+     * @internal
+     * @param  string         $refName The full tag or branch name as returned by getTags or getBranches
+     * @param  'tag'|'branch' $refType
+     * @return mixed[]|null
+     */
+    public function getComposerInformationForRef(string $identifier, string $refName, string $refType): ?array
+    {
+        $composer = $this->getComposerInformation($identifier);
+
+        // leave the URL alone if it comes from composer.json or from a child class overriding getComposerInformation
+        if (!isset($composer['support']['source'], $this->generatedSupportSources[$identifier]) || $composer['support']['source'] !== $this->generatedSupportSources[$identifier]) {
+            return $composer;
+        }
+
+        $source = $this->generateSupportSource($identifier, $refName, $refType);
+        if (null !== $source) {
+            $composer['support']['source'] = $source;
+        }
+
+        return $composer;
+    }
+
+    /**
+     * Generates the support.source URL to use when composer.json does not define one
+     *
+     * @param  string              $identifier The commit $refName points to
+     * @param  'tag'|'branch'|null $refType    null if $refName is not known to be a tag or a branch, e.g. because it is a commit
+     * @return string|null         null if the driver does not generate URLs
+     */
+    protected function generateSupportSource(string $identifier, string $refName, ?string $refType): ?string
+    {
+        return null;
     }
 
     /**

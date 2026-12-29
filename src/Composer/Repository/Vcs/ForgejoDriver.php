@@ -184,12 +184,13 @@ class ForgejoDriver extends VcsDriver
                 }
                 if (!isset($composer['support']['source'])) {
                     if (false !== ($label = array_search($identifier, $this->getTags(), true))) {
-                        $composer['support']['source'] = $this->repositoryData->htmlUrl.'/tag/' . $label;
+                        $source = $this->generateSupportSource($identifier, (string) $label, 'tag');
                     } elseif (false !== ($label = array_search($identifier, $this->getBranches(), true))) {
-                        $composer['support']['source'] = $this->repositoryData->htmlUrl.'/branch/'.$label;
+                        $source = $this->generateSupportSource($identifier, (string) $label, 'branch');
                     } else {
-                        $composer['support']['source'] = $this->repositoryData->htmlUrl.'/commit/'.$identifier;
+                        $source = $this->generateSupportSource($identifier, $identifier, null);
                     }
+                    $composer['support']['source'] = $this->generatedSupportSources[$identifier] = $source;
                 }
                 if (!isset($composer['support']['issues']) && $this->repositoryData->hasIssues) {
                     $composer['support']['issues'] = $this->repositoryData->htmlUrl.'/issues';
@@ -203,6 +204,11 @@ class ForgejoDriver extends VcsDriver
         }
 
         return $this->infoCache[$identifier];
+    }
+
+    protected function generateSupportSource(string $identifier, string $refName, ?string $refType): string
+    {
+        return $this->repositoryData->htmlUrl.'/'.($refType ?? 'commit').'/'.$refName;
     }
 
     public function getSource(string $identifier): array
