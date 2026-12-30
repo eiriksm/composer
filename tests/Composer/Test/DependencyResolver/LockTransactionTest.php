@@ -69,8 +69,30 @@ class LockTransactionTest extends TestCase
             $package->setDistUrl('https://example.org/foo.zip');
             $package->setDistMirrors([['url' => 'file:///srv/%package%.zip', 'preferred' => true]]);
         };
+        $mirrors = static function (string $type, array $urls): callable {
+            return static function (Package $package) use ($type, $urls): void {
+                $package->setDistType('zip');
+                $package->setDistUrl('https://example.org/foo.zip');
+                $package->setSourceType('git');
+                $package->setSourceUrl('https://example.org/foo.git');
+                $package->setSourceReference('abc');
+                $list = [];
+                foreach ($urls as $url) {
+                    $list[] = ['url' => $url, 'preferred' => false];
+                }
+                if ($type === 'source') {
+                    $package->setSourceMirrors($list);
+                } else {
+                    $package->setDistMirrors($list);
+                }
+            };
+        };
 
         return [
+            'local dist mirror listed before a remote one' => ['https://example.org/packages.json', $mirrors('dist', ['file:///srv/%package%.zip', 'https://mirror.example.org/%package%.zip']), true],
+            'local source mirror listed before a remote one' => ['https://example.org/packages.json', $mirrors('source', ['file:///srv/x.git', 'https://mirror.example.org/x.git']), true],
+            'local source mirror listed after a remote one' => ['https://example.org/packages.json', $mirrors('source', ['https://mirror.example.org/x.git', 'file:///srv/x.git']), true],
+            'remote mirrors from http repo' => ['https://example.org/packages.json', $mirrors('source', ['https://a.example.org/x.git', 'https://b.example.org/x.git']), false],
             'path dist from http repo' => ['https://example.org/packages.json', $dist('path', '/srv/foo'), true],
             'uppercase path dist from http repo' => ['https://example.org/packages.json', $dist('PATH', '/srv/foo'), true],
             'file dist from http repo' => ['http://example.org/packages.json', $dist('zip', 'FILE:///srv/foo.zip'), true],
