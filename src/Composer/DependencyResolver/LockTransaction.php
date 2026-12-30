@@ -85,8 +85,8 @@ class LockTransaction extends Transaction
 
         $urls = ['source.url' => $package->getSourceUrl(), 'dist.url' => $package->getDistUrl()];
         foreach (['source' => $package->getSourceMirrors(), 'dist' => $package->getDistMirrors()] as $type => $mirrors) {
-            foreach ($mirrors ?? [] as $mirror) {
-                $urls[$type.' mirror'] = $mirror['url'];
+            foreach ($mirrors ?? [] as $i => $mirror) {
+                $urls[$type.' mirror #'.$i] = $mirror['url'];
             }
         }
         foreach ($urls as $field => $url) {
